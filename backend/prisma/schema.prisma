@@ -1,0 +1,162 @@
+// Prisma Schema for SpinLytics (2026 Standard)
+// Textile Production ERP-lite System
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── ENUMS ────────────────────────────────────────
+
+enum MaterialType {
+  COTTON
+  VISCOSE
+  FIBER
+  EXCEL
+  YARN
+  WASTE
+}
+
+enum TransactionType {
+  PURCHASE
+  ISSUE
+  DISPATCH
+  RETURN
+}
+
+enum PackingSource {
+  AUTOCORNER
+  PRODUCTION
+}
+
+// ─── MODELS ───────────────────────────────────────
+
+/// Shift Production Entries (2026 Standard)
+/// Spreadsheet-style row entries per shift with auto-calculated metrics.
+/// Session fields (date, shiftHours, totalSpindlesPerMachine) are denormalized per row.
+/// "count" field = frame identifier (replaces old FRAME_41/FRAME_47 concept).
+/// Derived values (Production Kgs, Actual Production, Waste %, Worked Spindles,
+/// Grams/Spindle, Efficiency %) are calculated at query time — NEVER stored.
+model ShiftProductionEntry {
+  id                      String   @id @default(uuid())
+  date                    DateTime @db.Date
+  shiftHours              Decimal  @db.Decimal(4, 1)
+  totalSpindlesPerMachine Int
+
+  rfNo                    String
+  siderName               String
+  count                   String   // e.g. "41s", "47s" — THIS IS THE FRAME/COUNT IDENTIFIER
+  stdConstant             Decimal  @db.Decimal(12, 6)
+  stdHK                   Decimal  @db.Decimal(12, 3)
+  actualHK                Decimal  @db.Decimal(12, 3)
+  runHrs                  Decimal  @db.Decimal(4, 1)
+  idleSpindles            Int      @default(0)
+  wasteKgs                Decimal  @db.Decimal(12, 3)
+  autocornerKg            Decimal? @db.Decimal(12, 3) // Autocorner production in kg (optional — enables 2-stage loss analysis)
+  stoppages               String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([date])
+  @@index([rfNo])
+  @@index([count])
+  @@index([date, count])
+  @@map("production_entries")
+}
+
+/// Stock transactions - transaction-based inventory management
+/// Stock is NEVER stored as a running balance.
+/// Current stock = SUM(PURCHASE + RETURN) - SUM(ISSUE + DISPATCH)
+model StockTransaction {
+  id              String          @id @default(uuid())
+  date            DateTime        @db.Date
+  materialType    MaterialType
+  transactionType TransactionType
+  lotNo           String
+  partyName       String
+  bags            Decimal         @db.Decimal(10, 2)
+  kgs             Decimal         @db.Decimal(12, 3)
+  pricePerBag     Decimal?        @db.Decimal(12, 2)
+  totalPrice      Decimal?        @db.Decimal(14, 2)
+  remarks         String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([date])
+  @@index([materialType])
+  @@index([transactionType])
+  @@index([lotNo])
+  @@index([partyName])
+  @@index([date, materialType])
+  @@index([materialType, lotNo])
+  @@map("stock_transactions")
+}
+
+/// Packing entries - bridge between production and stock
+/// Each packing entry feeds into stock and loss calculations
+model PackingEntry {
+  id       String        @id @default(uuid())
+  date     DateTime      @db.Date
+  source   PackingSource
+  yarnType String
+  bags     Decimal       @db.Decimal(10, 2)
+  kgs      Decimal       @db.Decimal(12, 3)
+  lotNo    String
+  remarks  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([date])
+  @@index([source])
+  @@index([lotNo])
+  @@map("packing_entries")
+}
+
+/// Dispatch entries - outgoing stock to parties
+/// Each dispatch reduces stock (creates a DISPATCH stock transaction)
+model DispatchEntry {
+  id           String       @id @default(uuid())
+  date         DateTime     @db.Date
+  materialType MaterialType
+  lotNo        String
+  partyName    String
+  bags         Decimal      @db.Decimal(10, 2)
+  kgs          Decimal      @db.Decimal(12, 3)
+  pricePerBag  Decimal?     @db.Decimal(12, 2)
+  totalPrice   Decimal?     @db.Decimal(14, 2)
+  remarks      String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([date])
+  @@index([materialType])
+  @@index([lotNo])
+  @@index([partyName])
+  @@index([date, materialType])
+  @@map("dispatch_entries")
+}
+
+/// EB (Electricity Board) entries - monthly electricity consumption
+/// EB Units = Closing - Opening (calculated at query time)
+model EBEntry {
+  id           String  @id @default(uuid())
+  month        Int
+  year         Int
+  openingUnits Decimal @db.Decimal(12, 3)
+  closingUnits Decimal @db.Decimal(12, 3)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([month, year])
+  @@index([year])
+  @@map("eb_entries")
+}
